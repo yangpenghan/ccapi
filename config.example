@@ -1,0 +1,14 @@
+# ccapi 网关配置
+# 每行一个网关,字段用 | 分隔:
+#   name | base_url | token | default_model | model1 model2 model3 ...
+#
+# - name          : 网关短名,用作 `ccapi <name>` 的命令参数
+# - base_url       : Anthropic 兼容端点。注意不要带 /v1(Claude Code 会自动拼 /v1/messages)
+# - token          : 该网关的 API key
+# - default_model  : 不指定模型时的默认值
+# - models         : 空格分隔的可选模型白名单(切换时会校验)
+#
+# 以 # 开头的行和空行会被忽略。
+
+newapi | https://your-newapi-host.com          | sk-xxxxxxxxxxxxxxxx           | glm-5.2 | glm-5.2 claude-opus-4-8 claude-sonnet-5 deepseek-v4-pro gemini-3-flash-preview
+glm    | https://open.bigmodel.cn/api/anthropic | xxxxxxxx.xxxxxxxxxxxxxxxx      | glm-5.2 | glm-5.2 glm-5.1 glm-5 glm-4.6 glm-4.5 glm-4.5-air

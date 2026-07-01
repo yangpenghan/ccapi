@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# ccapi — 切换/查看 Claude Code 的 API 网关与默认模型
+#
+#   ccapi                    显示当前网关、默认模型、各网关可选模型
+#   ccapi <gateway> [model]  切到某网关,可选指定默认模型
+#   ccapi status             单行显示当前状态
+#   ccapi list               列出所有已配置的网关
+#
+# 网关与凭证从配置文件读取(不写死在脚本里,便于安全发布):
+#   $CCAPI_CONFIG            (默认 ~/.config/ccapi/config)
+#
+# 改完后 VS Code 扩展需重启会话、终端需重开 claude 才生效。
+set -euo pipefail
+
+SETTINGS="${CLAUDE_SETTINGS:-$HOME/.claude/settings.json}"
+CONFIG="${CCAPI_CONFIG:-$HOME/.config/ccapi/config}"
+
+die() { echo "❌ $*" >&2; exit 1; }
+
+[ -f "$CONFIG" ] || die "找不到配置文件: $CONFIG
+请复制 config.example 到该路径并填入你的网关信息。"
+[ -f "$SETTINGS" ] || die "找不到 Claude Code 配置: $SETTINGS"
+command -v jq >/dev/null || die "需要 jq,请先安装 (apt install jq / brew install jq)"
+
+# 配置文件格式(每行一个网关,用 | 分隔):
+#   name | base_url | token | default_model | model1 model2 ...
+# 以 # 开头的行和空行忽略。
+declare -A GW_URL GW_TOKEN GW_DEFAULT GW_MODELS
+GW_ORDER=()
+while IFS='|' read -r name url token def models; do
+  name="$(echo "$name" | xargs)"; [ -z "$name" ] && continue
+  case "$name" in \#*) continue ;; esac
+  GW_URL[$name]="$(echo "$url" | xargs)"
+  GW_TOKEN[$name]="$(echo "$token" | xargs)"
+  GW_DEFAULT[$name]="$(echo "$def" | xargs)"
+  GW_MODELS[$name]="$(echo "$models" | xargs)"
+  GW_ORDER+=("$name")
+done < "$CONFIG"
+
+[ ${#GW_ORDER[@]} -gt 0 ] || die "配置文件里没有有效网关: $CONFIG"
+
+cur_url()   { jq -r '.env.ANTHROPIC_BASE_URL // "(未设)"' "$SETTINGS"; }
+cur_model() { jq -r '.model // "(未设)"' "$SETTINGS"; }
+
+gw_name_by_url() {
+  local url="$1" n
+  for n in "${GW_ORDER[@]}"; do
+    [ "${GW_URL[$n]}" = "$url" ] && { echo "$n"; return; }
+  done
+  echo "未知/自定义"
+}
+
+dashboard() {
+  local url model; url=$(cur_url); model=$(cur_model)
+  echo "┌─ Claude Code API 状态 ─────────────────────"
+  echo "│ 当前网关 : $(gw_name_by_url "$url")"
+  echo "│ base_url : $url"
+  echo "│ 默认模型 : $model"
+  echo "└────────────────────────────────────────────"
+  local n
+  for n in "${GW_ORDER[@]}"; do
+    echo ""
+    echo "▸ [$n] 可选模型 (ccapi $n <model>):"
+    local m
+    for m in ${GW_MODELS[$n]}; do echo "    $m"; done
+  done
+}
+
+valid_model() {
+  local model="$1"; shift
+  local m
+  for m in "$@"; do [ "$m" = "$model" ] && return 0; done
+  return 1
+}
+
+apply() {
+  local url="$1" token="$2" model="$3" name="$4"
+  cp "$SETTINGS" "$SETTINGS.bak"
+  local tmp; tmp=$(mktemp)
+  jq --arg url "$url" --arg token "$token" --arg model "$model" '
+    .env.ANTHROPIC_BASE_URL = $url
+    | .env.ANTHROPIC_AUTH_TOKEN = $token
+    | .env.ANTHROPIC_CUSTOM_MODEL_OPTION = $model
+    | .model = $model
+  ' "$SETTINGS" > "$tmp" && mv "$tmp" "$SETTINGS"
+  echo "✅ 已切换到 [$name],默认模型: $model"
+  echo "⚠️  VS Code 扩展重启会话 / 终端重开 claude 后生效"
+}
+
+switch() {
+  local gw="$1" want="${2:-}"
+  [ -n "${GW_URL[$gw]:-}" ] || die "未知网关 '$gw'。已配置: ${GW_ORDER[*]}"
+  local model="${want:-${GW_DEFAULT[$gw]}}"
+  if ! valid_model "$model" ${GW_MODELS[$gw]}; then
+    echo "❌ 模型 '$model' 不在 [$gw] 的可选清单里。可选:" >&2
+    local m; for m in ${GW_MODELS[$gw]}; do echo "    $m" >&2; done
+    exit 1
+  fi
+  apply "${GW_URL[$gw]}" "${GW_TOKEN[$gw]}" "$model" "$gw"
+}
+
+case "${1:-}" in
+  "")     dashboard ;;
+  status) echo "当前: $(gw_name_by_url "$(cur_url)") | 默认模型: $(cur_model)" ;;
+  list)   printf '%s\n' "${GW_ORDER[@]}" ;;
+  -h|--help|help) sed -n '2,16p' "$0" | sed 's/^# \{0,1\}//' ;;
+  *)      switch "$1" "${2:-}" ;;
+esac
